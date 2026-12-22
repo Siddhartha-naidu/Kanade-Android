@@ -135,6 +135,7 @@ import com.nikhil.yt.constants.StopMusicOnTaskClearKey
 import com.nikhil.yt.constants.TogetherClientIdKey
 import com.nikhil.yt.constants.YtmSyncKey
 import com.nikhil.yt.db.MusicDatabase
+import com.nikhil.yt.utils.AudioExportHelper
 import com.nikhil.yt.db.entities.AlbumEntity
 import com.nikhil.yt.db.entities.ArtistEntity
 import com.nikhil.yt.db.entities.Event
@@ -4096,6 +4097,12 @@ class MusicService :
                     scope.launch(Dispatchers.IO) { recoverSong(mediaId) }
                     return@Factory dataSpec
                 }
+            }
+
+            val localUri = runBlocking(Dispatchers.IO) { database.getLocalUriBlocking(mediaId) }
+            if (AudioExportHelper.isUriReadable(this@MusicService, localUri)) {
+                scope.launch(Dispatchers.IO) { recoverSong(mediaId) }
+                return@Factory dataSpec.withUri(localUri!!.toUri())
             }
 
             playbackUrlCache[mediaId]?.takeIf { it.second > System.currentTimeMillis() }?.let {

@@ -14,7 +14,10 @@ import androidx.core.net.toUri
 import javax.inject.Inject
 import javax.inject.Singleton
 import androidx.media3.common.C
+import androidx.media3.common.util.Util
 import androidx.media3.database.DatabaseProvider
+import androidx.media3.datasource.DataSourceInputStream
+import androidx.media3.datasource.DataSpec
 import androidx.media3.datasource.ResolvingDataSource
 import androidx.media3.datasource.cache.Cache
 import androidx.media3.datasource.cache.CacheDataSource
@@ -33,6 +36,7 @@ import com.nikhil.yt.db.entities.FormatEntity
 import com.nikhil.yt.db.entities.SongEntity
 import com.nikhil.yt.di.DownloadCache
 import com.nikhil.yt.di.PlayerCache
+import com.nikhil.yt.utils.AudioExportHelper
 import com.nikhil.yt.utils.YTPlayerUtils
 import com.nikhil.yt.utils.StreamClientUtils
 import com.nikhil.yt.utils.enumPreference
@@ -43,7 +47,9 @@ import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.*
 import okhttp3.OkHttpClient
+import timber.log.Timber
 import java.time.LocalDateTime
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicInteger
 
@@ -51,12 +57,14 @@ import java.util.concurrent.atomic.AtomicInteger
 class DownloadUtil
 @Inject
 constructor(
-    @ApplicationContext context: Context,
+    @ApplicationContext private val context: Context,
     val database: MusicDatabase,
     val databaseProvider: DatabaseProvider,
     @DownloadCache val downloadCache: Cache,
     @PlayerCache val playerCache: Cache,
 ) {
+    private val exportScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val exportingSongIds = ConcurrentHashMap.newKeySet<String>()
     private val connectivityManager = context.getSystemService<ConnectivityManager>()!!
     private val audioQuality by enumPreference(context, AudioQualityKey, AudioQuality.AUTO)
     private val preferredStreamClient by enumPreference(context, PlayerStreamClientKey, PlayerStreamClient.ANDROID_VR)
@@ -218,6 +226,9 @@ constructor(
                             registerThrottleSignal(finalException)
                         } else if (download.state == Download.STATE_COMPLETED) {
                             clearThrottleSignal()
+                            exportCompletedDownload(download)
+                        } else if (download.state == Download.STATE_REMOVING) {
+                            removeExportedDownload(download.request.id)
                         }
 
                         downloads.update { map ->
@@ -298,6 +309,92 @@ constructor(
         if (remainingStrikes == 0 && currentMaxParallelDownloads != DEFAULT_MAX_PARALLEL_DOWNLOADS) {
             currentMaxParallelDownloads = DEFAULT_MAX_PARALLEL_DOWNLOADS
             downloadManager.maxParallelDownloads = DEFAULT_MAX_PARALLEL_DOWNLOADS
+        }
+    }
+
+    private fun exportCompletedDownload(download: Download) {
+        val mediaId = download.request.id
+        if (!exportingSongIds.add(mediaId)) return
+
+        exportScope.launch {
+            try {
+                val songWithRelations = database.getSongByIdBlocking(mediaId)
+                val existingLocalUri = songWithRelations?.song?.localUri
+                if (AudioExportHelper.isUriReadable(context, existingLocalUri)) {
+                    return@launch
+                }
+
+                if (downloadCache.getCachedSpans(mediaId).isEmpty()) {
+                    Timber.w("Download completed for %s, but no cached spans found in downloadCache", mediaId)
+                    return@launch
+                }
+
+                val format = database.format(mediaId).firstOrNull()
+                val (extension, mimeType) = AudioExportHelper.resolveExtensionAndMimeType(
+                    formatMimeType = format?.mimeType ?: download.request.mimeType,
+                    codecs = format?.codecs,
+                )
+
+                val fallbackTitle = runCatching { Util.fromUtf8Bytes(download.request.data) }
+                    .getOrNull()
+                    ?.takeIf { it.isNotBlank() }
+                val title = songWithRelations?.song?.title?.takeIf { it.isNotBlank() }
+                    ?: fallbackTitle
+                    ?: mediaId
+                val artist = songWithRelations?.artists
+                    ?.joinToString(", ") { it.name }
+                    ?.takeIf { it.isNotBlank() }
+                val album = songWithRelations?.album?.title
+                    ?.takeIf { it.isNotBlank() }
+                    ?: songWithRelations?.song?.albumName?.takeIf { it.isNotBlank() }
+
+                val readDataSource = CacheDataSource
+                    .Factory()
+                    .setCache(downloadCache)
+                    .setUpstreamDataSourceFactory(null)
+                    .setCacheWriteDataSinkFactory(null)
+                    .setFlags(FLAG_IGNORE_CACHE_ON_ERROR)
+                    .createDataSource()
+
+                val cacheSpec = DataSpec.Builder()
+                    .setUri(mediaId.toUri())
+                    .setKey(mediaId)
+                    .build()
+
+                val exportedUri = AudioExportHelper.exportStreamToMediaStore(
+                    context = context,
+                    title = title,
+                    artist = artist,
+                    album = album,
+                    mimeType = mimeType,
+                    extension = extension,
+                ) { outputStream ->
+                    DataSourceInputStream(readDataSource, cacheSpec).use { inputStream ->
+                        inputStream.copyTo(outputStream, bufferSize = 64 * 1024)
+                    }
+                }
+
+                if (exportedUri != null) {
+                    database.updateLocalUri(mediaId, exportedUri.toString())
+                    Timber.i("Exported %s to shared storage: %s", mediaId, exportedUri)
+                }
+            } catch (e: Exception) {
+                Timber.e(e, "Failed to export completed download for %s", mediaId)
+            } finally {
+                exportingSongIds.remove(mediaId)
+            }
+        }
+    }
+
+    private fun removeExportedDownload(songId: String) {
+        exportScope.launch {
+            runCatching {
+                val existingUri = database.getLocalUriBlocking(songId)
+                AudioExportHelper.deleteExportedUri(context, existingUri)
+                database.updateLocalUri(songId, null)
+            }.onFailure { e ->
+                Timber.w(e, "Failed to clean up exported download for %s", songId)
+            }
         }
     }
 

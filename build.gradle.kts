@@ -13,8 +13,19 @@ tasks.register<Delete>("clean") {
 }
 
 subprojects {
+    configurations.all {
+        resolutionStrategy {
+            force(
+                "org.jetbrains.kotlin:kotlin-stdlib:2.3.10",
+                "org.jetbrains.kotlin:kotlin-stdlib-jdk7:2.3.10",
+                "org.jetbrains.kotlin:kotlin-stdlib-jdk8:2.3.10",
+                "org.jetbrains.kotlin:kotlin-stdlib-common:2.3.10",
+            )
+        }
+    }
     tasks.withType<org.jetbrains.kotlin.gradle.tasks.KotlinCompile>().configureEach {
         compilerOptions {
+            freeCompilerArgs.add("-Xskip-metadata-version-check")
             if (project.findProperty("enableComposeCompilerReports") == "true") {
                 arrayOf("reports", "metrics").forEach {
                     freeCompilerArgs.add("-opt-in=androidx.compose.material3.ExperimentalMaterial3Api")

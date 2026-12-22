@@ -23,6 +23,11 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -44,10 +49,86 @@ import com.nikhil.yt.LocalPlayerAwareWindowInsets
 import com.nikhil.yt.R
 import com.nikhil.yt.ui.component.IconButton
 import com.nikhil.yt.ui.utils.backToMain
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import org.json.JSONObject
+import java.net.HttpURLConnection
+import java.net.URL
 import java.text.DateFormat
 import java.util.Date
 
 const val DEVELOPER_UPI_ID = "siddharthanaidu@fam"
+private const val LATEST_RELEASE_API_URL =
+    "https://api.github.com/repos/Siddhartha-naidu/Kanade-Android/releases/latest"
+
+private sealed interface UpdateCheckResult {
+    data class UpdateAvailable(val tagName: String, val htmlUrl: String) : UpdateCheckResult
+    data object UpToDate : UpdateCheckResult
+    data object Error : UpdateCheckResult
+}
+
+internal fun isNewerVersion(remote: String, current: String): Boolean {
+    fun parseSegments(version: String): List<Int> {
+        val normalized = version
+            .trim()
+            .removePrefix("v")
+            .removePrefix("V")
+            .substringBefore('-')
+            .substringBefore('+')
+            .trim()
+        if (normalized.isEmpty()) return emptyList()
+        return normalized.split('.').map { it.toIntOrNull() ?: 0 }
+    }
+
+    val remoteParts = parseSegments(remote)
+    val currentParts = parseSegments(current)
+    if (remoteParts.isEmpty()) return false
+
+    val maxLen = maxOf(remoteParts.size, currentParts.size)
+    for (i in 0 until maxLen) {
+        val r = remoteParts.getOrElse(i) { 0 }
+        val c = currentParts.getOrElse(i) { 0 }
+        if (r > c) return true
+        if (r < c) return false
+    }
+    return false
+}
+
+private suspend fun checkLatestGitHubRelease(currentVersion: String): UpdateCheckResult =
+    withContext(Dispatchers.IO) {
+        var connection: HttpURLConnection? = null
+        try {
+            connection = (URL(LATEST_RELEASE_API_URL).openConnection() as HttpURLConnection).apply {
+                requestMethod = "GET"
+                connectTimeout = 10_000
+                readTimeout = 10_000
+                setRequestProperty("Accept", "application/vnd.github+json")
+                setRequestProperty("User-Agent", "Kanade-Android")
+            }
+
+            when (connection.responseCode) {
+                HttpURLConnection.HTTP_NOT_FOUND -> UpdateCheckResult.UpToDate
+                HttpURLConnection.HTTP_OK -> {
+                    val body = connection.inputStream.bufferedReader().use { it.readText() }
+                    val json = JSONObject(body)
+                    val tagName = json.optString("tag_name").trim()
+                    val htmlUrl = json.optString("html_url")
+                        .ifBlank { "https://github.com/Siddhartha-naidu/Kanade-Android/releases/latest" }
+                    if (tagName.isNotEmpty() && isNewerVersion(tagName, currentVersion)) {
+                        UpdateCheckResult.UpdateAvailable(tagName, htmlUrl)
+                    } else {
+                        UpdateCheckResult.UpToDate
+                    }
+                }
+                else -> UpdateCheckResult.Error
+            }
+        } catch (_: Exception) {
+            UpdateCheckResult.Error
+        } finally {
+            connection?.disconnect()
+        }
+    }
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -57,6 +138,51 @@ fun AboutScreen(
 ) {
     val context = LocalContext.current
     val uriHandler = LocalUriHandler.current
+    val coroutineScope = rememberCoroutineScope()
+    var isCheckingUpdate by remember { mutableStateOf(false) }
+    var availableUpdate by remember { mutableStateOf<Pair<String, String>?>(null) }
+
+    availableUpdate?.let { (tagName, htmlUrl) ->
+        val displayVersion = "v${tagName.trim().removePrefix("v").removePrefix("V")}"
+        AlertDialog(
+            onDismissRequest = { availableUpdate = null },
+            containerColor = Color(0xFF16161B),
+            title = {
+                Text(
+                    text = "Update Available",
+                    style = MaterialTheme.typography.titleLarge,
+                    fontWeight = FontWeight.Bold,
+                    color = Color.White
+                )
+            },
+            text = {
+                Text(
+                    text = "An update is available: $displayVersion",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = Color(0xFFD4D4DC)
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        availableUpdate = null
+                        uriHandler.openUri(htmlUrl)
+                    },
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = Color(0xFFEA580C),
+                        contentColor = Color.White
+                    )
+                ) {
+                    Text("Download")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { availableUpdate = null }) {
+                    Text("Later")
+                }
+            }
+        )
+    }
 
     Scaffold(
         topBar = {
@@ -163,6 +289,71 @@ fun AboutScreen(
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             fontWeight = FontWeight.SemiBold
                         )
+                    }
+
+                    Spacer(Modifier.height(14.dp))
+
+                    OutlinedButton(
+                        onClick = {
+                            if (isCheckingUpdate) return@OutlinedButton
+                            isCheckingUpdate = true
+                            coroutineScope.launch {
+                                val result = checkLatestGitHubRelease(BuildConfig.VERSION_NAME)
+                                isCheckingUpdate = false
+                                when (result) {
+                                    is UpdateCheckResult.UpdateAvailable -> {
+                                        availableUpdate = result.tagName to result.htmlUrl
+                                    }
+                                    UpdateCheckResult.UpToDate -> {
+                                        Toast.makeText(
+                                            context,
+                                            "No updates available. You're on the latest version.",
+                                            Toast.LENGTH_SHORT
+                                        ).show()
+                                    }
+                                    UpdateCheckResult.Error -> {
+                                        Toast.makeText(
+                                            context,
+                                            "Couldn't check for updates. Please check your internet connection.",
+                                            Toast.LENGTH_SHORT
+                                        ).show()
+                                    }
+                                }
+                            }
+                        },
+                        enabled = !isCheckingUpdate,
+                        shape = CircleShape,
+                        colors = ButtonDefaults.outlinedButtonColors(
+                            containerColor = Color(0xFF16161B),
+                            contentColor = Color.White
+                        ),
+                        border = androidx.compose.foundation.BorderStroke(1.dp, Color(0xFF27272E)),
+                        contentPadding = PaddingValues(horizontal = 18.dp, vertical = 8.dp),
+                    ) {
+                        if (isCheckingUpdate) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(16.dp),
+                                strokeWidth = 2.dp,
+                                color = Color(0xFFEA580C)
+                            )
+                            Spacer(Modifier.width(8.dp))
+                            Text(
+                                text = "Checking...",
+                                style = MaterialTheme.typography.labelLarge
+                            )
+                        } else {
+                            Icon(
+                                painter = painterResource(R.drawable.update),
+                                contentDescription = null,
+                                modifier = Modifier.size(16.dp),
+                                tint = Color(0xFFEA580C)
+                            )
+                            Spacer(Modifier.width(8.dp))
+                            Text(
+                                text = "Check for Updates",
+                                style = MaterialTheme.typography.labelLarge
+                            )
+                        }
                     }
                 }
 

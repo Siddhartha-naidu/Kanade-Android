@@ -89,7 +89,8 @@ constructor(
                             .flowOn(Dispatchers.IO)
                             .map { songs ->
                                 songs.filter {
-                                    downloads[it.id]?.state == Download.STATE_COMPLETED
+                                    downloads[it.id]?.state == Download.STATE_COMPLETED ||
+                                        !it.song.localUri.isNullOrBlank()
                                 }
                             }
                             .map { songs ->

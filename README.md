@@ -52,6 +52,8 @@
 
 ---
 
+
+
 ## Screenshots
 
 <p align="center">
@@ -98,6 +100,15 @@
 - Local **Room** database for playlists, albums, artists, and history alongside optional YouTube Music account sync.
 - Persistent queue management with drag reordering and undo support.
 - **Listen Together** synchronized playback sessions, **Discord Rich Presence**, **Last.fm** & **ListenBrainz** scrobbling, **Android Auto** support, and a Kanade-styled **Glance** home-screen widget.
+
+---
+
+## What's New in v1.2
+
+- **Downloads Saved to Internal Storage (`Music/Kanade/`):** Downloaded songs are now exported directly to your phone's shared internal storage (`Music/Kanade/`) using Android's `MediaStore` API with proper metadata (`Title`, `Artist`, `Album`) and safe filenames—making them visible in your File Manager and playable in any music player.
+- **Offline Playback from Shared Storage:** Added Room database (`v29`) `localUri` tracking so Kanade plays downloaded tracks seamlessly offline from `Music/Kanade/` and automatically cleans up exported files when a download is removed.
+- **Manual "Check for Updates" in About:** Added an on-demand **Check for Updates** button in the **About** screen that checks GitHub Releases for newer versions. Zero forced pop-ups or startup nags—users on older versions can continue using the app freely.
+- **Fixes & Improvements:** Bumped app version to `v1.2` and resolved Gradle/Hilt `kotlin-stdlib` transitive dependency conflicts for cleaner, more reliable builds.
 
 ---
 

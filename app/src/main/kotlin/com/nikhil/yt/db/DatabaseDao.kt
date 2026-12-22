@@ -1660,4 +1660,10 @@ interface DatabaseDao {
 
     @Query("DELETE FROM song_skip WHERE songId = :songId")
     suspend fun deleteSkip(songId: String)
+
+    @Query("UPDATE song SET localUri = :localUri WHERE id = :songId")
+    fun updateLocalUri(songId: String, localUri: String?)
+
+    @Query("SELECT localUri FROM song WHERE id = :songId LIMIT 1")
+    fun getLocalUriBlocking(songId: String): String?
 }
